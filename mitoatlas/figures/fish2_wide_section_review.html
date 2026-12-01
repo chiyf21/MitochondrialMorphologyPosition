@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FISH2 · 宽视野截面挑选</title>
+<style>
+:root{color:#15292d;background:#edf3f2;font:16px/1.45 system-ui,sans-serif}body{margin:0}main{max-width:1450px;margin:auto;padding:22px}h1{margin:0;font-size:27px}p{margin:.4em 0 .8em}
+header,.controls{background:#fff;border:1px solid #cbdcd9;border-radius:10px;padding:13px;margin-bottom:13px}.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+button,select{font:inherit;background:#fff;color:inherit;border:1px solid #a8c5c0;border-radius:6px;padding:.32em .60em;cursor:pointer}button.primary{background:#14584e;color:#fff}button:disabled{opacity:.48}
+#gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.tile{display:block;width:100%;background:white;padding:6px;text-align:left;border:1px solid #cedbd8}.tile[aria-pressed=true]{outline:2px solid #169178}
+.frame{position:relative;background:#273033;aspect-ratio:1;overflow:hidden}.frame img{display:block;width:100%;height:100%;object-fit:contain}.frame img.overlay{position:absolute;inset:0;pointer-events:none}
+.caption{display:flex;justify-content:space-between;padding:.30em .3em 0;font-size:14px}.name{font-weight:650}
+dialog{width:min(88vw,690px);max-height:94vh;padding:12px;border:1px solid #9ab5af;border-radius:9px;color:inherit}dialog::backdrop{background:#183134aa}
+#large{width:min(100%,68vh);margin:auto}.bar{position:absolute;right:2%;bottom:2%;padding:4px 7px;color:#fff;background:#000d;text-align:center;font-size:12px}.tile .bar{font-size:10px;padding:2px 3px}.bar span{display:block;height:3px;background:white;margin:2px auto 0}
+#saved{font-weight:600}
+</style>
+<main>
+<header><h1>FISH2 宽视野 EM 截面</h1><p>按树图顺序查看实例。每个实例默认显示面积最大的有效分割切片，点开可翻看附近层。视野随分割大小调整，每张图的比例尺单独计算。</p></header>
+<div class="controls">
+<label>树段 <select id="segment"><option value="">全部</option></select></label>
+<label><input type="checkbox" id="overlay" checked> 分割轮廓</label>
+<label><input type="checkbox" id="only"> 只看已选</label>
+<span id="saved"></span><button id="export" class="primary">导出已选截面 CSV</button>
+</div><div id="gallery"></div>
+</main>
+<dialog id="dialog">
+<div class="controls"><strong id="title"></strong><button id="close">关闭</button></div>
+<div id="large" class="frame"></div>
+<div class="controls"><button id="prev">上一层</button><span id="z"></span><button id="next">下一层</button><button id="reference">代表层</button><label><input type="checkbox" id="detailOutline" checked> 分割轮廓</label><button id="select" class="primary">选这一层</button><button id="remove">取消该实例</button></div>
+</dialog>
+<script src="data.js"></script>
+<script>
+"use strict";
+const rows=window.SECTIONS, byKey=new Map(rows.map(r=>[r.key,r])), $=id=>document.getElementById(id);
+const labels={"Trunk":"根部","Upper fork":"分支 1、2 的共享枝","Lower fork":"分支 3、4 的共享枝","A":"分支 1","B":"分支 2","C":"分支 3","D":"分支 4"};
+const storage="fish2-tree-wide-sections-final-20261130";
+let picked={},active,frame;
+try{picked=JSON.parse(localStorage.getItem(storage)||"{}");}catch{}
+for(const segment of [...new Set(rows.map(r=>r.segment))]){
+ const o=document.createElement("option");o.value=segment;o.textContent=labels[segment]||segment;$("segment").append(o);
+}
+function img(r,z,contour){
+ const image=document.createElement("img");
+ image.alt=contour?"分割轮廓":"原始 EM";image.loading="lazy";
+ image.src="assets/"+r.key+"/"+(contour?"m"+z+".png":"z"+z+".webp");
+ if(contour)image.className="overlay";
+ return image;
+}
+function fill(box,r,z,show){
+ box.replaceChildren(img(r,z,false));
+ if(show)box.append(img(r,z,true));
+ const bar=document.createElement("div");bar.className="bar";
+ bar.textContent=r.scale_nm>=1000?(r.scale_nm/1000)+" µm":r.scale_nm+" nm";
+ const line=document.createElement("span");
+ bar.style.width=(r.scale_nm/(8*r.width)*100)+"%";
+ line.style.width="100%";bar.append(line);box.append(bar);
+}
+function render(){
+ const visible=rows.filter(r=>(!$("segment").value||r.segment===$("segment").value)&&(!$("only").checked||r.key in picked));
+ $("gallery").replaceChildren();
+ for(const r of visible){
+  const b=document.createElement("button");b.className="tile";b.setAttribute("aria-pressed",r.key in picked);
+  const box=document.createElement("div");box.className="frame";fill(box,r,picked[r.key]??r.reference_z,$("overlay").checked);
+  const c=document.createElement("div");c.className="caption";
+  const name=document.createElement("span");name.className="name";name.textContent=r.key;
+  const where=document.createElement("span");where.textContent=(labels[r.segment]||r.segment)+" · "+r.display_step;
+  c.append(name,where);b.append(box,c);b.onclick=()=>open(r);$("gallery").append(b);
+ }
+ $("saved").textContent="显示 "+visible.length+" / "+rows.length+" · 已选 "+Object.keys(picked).length;
+ $("export").disabled=!Object.keys(picked).length;
+}
+function detail(){
+ const z=active.frames[frame];
+ fill($("large"),active,z,$("detailOutline").checked);
+ $("title").textContent=active.key+" · "+(labels[active.segment]||active.segment)+" · "+(active.width*.008).toFixed(2)+" µm 视野";
+ $("z").textContent="全局 Z "+z+(z===active.reference_z?"（代表层）":"");
+ $("prev").disabled=frame===0;$("next").disabled=frame===active.frames.length-1;
+ $("select").textContent=picked[active.key]===z?"已选这一层":"选这一层";
+ $("remove").disabled=!(active.key in picked);
+}
+function open(r){active=r;frame=r.frames.indexOf(picked[r.key]??r.reference_z);if(frame<0)frame=r.frames.indexOf(r.reference_z);$("detailOutline").checked=$("overlay").checked;$("dialog").showModal();detail();}
+function step(d){frame=Math.min(active.frames.length-1,Math.max(0,frame+d));detail();}
+function save(){try{localStorage.setItem(storage,JSON.stringify(picked));}catch{}render();detail();}
+$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
+$("reference").onclick=()=>{frame=active.frames.indexOf(active.reference_z);detail();};
+$("large").addEventListener("wheel",e=>{e.preventDefault();step(Math.sign(e.deltaY));},{passive:false});
+$("detailOutline").onchange=detail;$("close").onclick=()=>$("dialog").close();
+$("select").onclick=()=>{picked[active.key]=active.frames[frame];save();};
+$("remove").onclick=()=>{delete picked[active.key];save();};
+$("segment").onchange=$("overlay").onchange=$("only").onchange=render;
+$("export").onclick=()=>{
+ const fields=["key","record_id","segment","display_step","volume_um3","global_z","x0","y0","width","scale_nm"];
+ const csv=[fields.join(","),...rows.filter(r=>r.key in picked).map(r=>fields.map(k=>k==="global_z"?picked[r.key]:r[k]).join(","))].join("\n");
+ const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");a.href=url;a.download="fish2_tree_selected_sections.csv";a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1500);
+};
+render();
+</script></html>
