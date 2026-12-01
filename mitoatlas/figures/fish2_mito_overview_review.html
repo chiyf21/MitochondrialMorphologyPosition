@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FISH2 · 主图线粒体挑选</title>
+<style>
+:root{font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#182d3a;background:#edf2f3;--line:#dce6e7;--accent:#16636a}
+*{box-sizing:border-box}
+body{margin:0}
+header{background:#123841;color:white;padding:20px max(22px,calc((100vw - 1440px)/2));display:flex;align-items:center;justify-content:space-between;gap:16px}
+h1{font-size:24px;margin:0}
+header p{margin:2px 0 0;color:#d2e5e8}
+main{max-width:1440px;margin:auto;padding:18px;display:grid;grid-template-columns:365px 1fr;gap:16px}
+.card{background:white;border:1px solid var(--line);border-radius:13px;padding:15px;min-width:0}
+h2,h3{margin:0 0 9px}
+h2{font-size:19px}h3{font-size:15px}
+label,button,select{font:inherit}
+button,select{padding:7px 11px;background:white;color:inherit;border:1px solid #b8ced0;border-radius:7px;cursor:pointer}
+button:hover{background:#e9f3f2}
+.primary,button[aria-pressed=true]{background:var(--accent);color:white;border-color:var(--accent)}
+.primary:hover,button[aria-pressed=true]:hover{background:#0d555b}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bins{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin-bottom:12px}
+.bins button{padding:5px 1px;font-size:12px}.bins .picked:not([aria-pressed=true]){background:#d9efe5;color:#155245}
+.row{display:block;width:100%;text-align:left;margin-top:5px}
+.row.active{outline:2px solid var(--accent);background:#e6f3f1}
+.row .state{float:right;color:#43616a}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+.preview{background:#f2f6f8;border-radius:9px;padding:12px;min-width:0}
+.preview img{width:100%;height:auto;display:block}
+.detail{color:#4b6571;margin:2px 0 9px;overflow-wrap:anywhere}
+canvas{display:block;margin:8px auto;max-width:100%;max-height:56vh;background:#2a3438;object-fit:contain}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.status{min-height:1.5em;color:#43616a}
+small{color:#48646e}
+@media(max-width:850px){main{grid-template-columns:1fr}.grid{grid-template-columns:1fr}}
+</style>
+<body>
+<header><div><h1>FISH2 线粒体挑选</h1><p>8 × 8 主图网格 · 每格 4 颗候选</p></div>
+<button id="export" class="primary">导出已采用 CSV</button></header>
+<main>
+<aside class="card">
+<h2>主图网格</h2>
+<small id="axisHint">上方体积较大，向右伸长比增大。绿色格子已经采用。</small>
+<div id="bins" class="bins"></div>
+<div class="controls"><label for="filter">状态</label><select id="filter"><option value="all">全部</option><option value="pending">未判定</option><option value="keep">采用</option><option value="reject">排除</option></select></div>
+<div id="items"></div>
+<p id="count" class="status" aria-live="polite"></p>
+</aside>
+<section class="card">
+<h2 id="name"></h2><p id="details" class="detail"></p>
+<div class="controls" id="decisions">
+<button data-decision="keep" class="primary" title="每格保留一颗；采用另一颗会替换本格当前选择">采用</button><button data-decision="reject">排除</button><button data-decision="pending">清除判定</button>
+</div>
+<p id="message" class="status" aria-live="polite"></p>
+<div class="grid">
+<section class="preview"><h3>三维表面</h3><img id="mesh" alt="同一线粒体的三个 mesh 视角"><small>各候选自动缩放，实际体积见上方。</small></section>
+<section class="preview"><h3>原始 EM · XY 切片</h3><div class="controls"><label><input id="outline" type="checkbox" checked> 显示分割边界</label><button id="center">回到参考层</button><button id="save">保存当前切片</button></div>
+<canvas id="canvas" aria-label="EM 切片和分割轮廓"></canvas>
+<label for="slice" id="sliceLabel"></label><input id="slice" type="range" min="0" value="0" step="1">
+<small>上下方向键或滚轮切换切片。图像来自实例裁剪。</small></section>
+</div></section>
+</main>
+<script src="data.js"></script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const source=window.CANDIDATES;
+const config=window.REVIEW_CONFIG||{};
+const extraRows=window.EXTRA_ROWS===true;
+if(config.columns)el("bins").style.gridTemplateColumns="repeat("+config.columns+",1fr)";
+if(config.subtitle)document.querySelector("header p").textContent=config.subtitle;
+const complexity=Number.isFinite(source[0]?.surface_complexity);
+const key=extraRows?"fish2-mito-overview-extra-rows-20261129":config.key||(complexity?"fish2-mito-overview-complexity-grid8-20261129":"fish2-mito-overview-review-grid8-20261129");
+if(complexity)el("axisHint").textContent="上方体积较大，向右外形复杂度增大。绿色格子已经采用。";
+if(config.axisHint)el("axisHint").textContent=config.axisHint;
+if(extraRows)el("axisHint").textContent="仅显示新增的第 2、9、11 行。向下体积增大，每行内向右外形复杂度增大。绿色表示已采用。";
+const volumes={Large:"大",Medium:"中",Small:"小"};
+const shapes={Low:"低","Mid-low":"中低","Mid-high":"中高",High:"高"};
+const states={keep:"采用",reject:"排除",pending:"未判定"};
+let saved={};
+try{saved=JSON.parse(localStorage.getItem(key)||"{}")||{}}catch{}
+function state(row){return saved[row.key]||"pending"}
+const groupOf=row=>row.grid_row+"|"+row.grid_col;
+const groups=[...new Set(source.map(groupOf))];
+let bin=groups[0], current=null, frameToken=0;
+function refresh(){
+ el("bins").replaceChildren();
+ for(const group of groups){
+  const [r,c]=group.split("|");
+  const button=document.createElement("button");
+  button.textContent=r+"."+c;
+  button.title="第 "+r+" 行，第 "+c+" 列";
+  button.className=source.some(row=>groupOf(row)===group && state(row)==="keep")?"picked":"";
+  button.setAttribute("aria-pressed",group===bin);
+  button.onclick=()=>{bin=group;el("filter").value="all";pick(first());refresh()};
+  el("bins").append(button);
+ }
+ el("items").replaceChildren();
+ for(const row of visible()){
+  const button=document.createElement("button");
+  button.className="row"+(row===current?" active":"");
+  button.append(row.key+" · "+row.cell_type);
+  const tag=document.createElement("span");
+  tag.className="state";tag.textContent=states[state(row)];
+  button.append(tag);
+  button.onclick=()=>{pick(row);refresh()};
+  el("items").append(button);
+ }
+ el("count").textContent=new Set(source.filter(row=>state(row)==="keep").map(groupOf)).size+" / "+groups.length+" 格已选 · "+source.filter(row=>state(row)==="reject").length+" 颗已排除";
+}
+function visible(){
+ return source.filter(row=>groupOf(row)===bin &&
+        (el("filter").value==="all"||state(row)===el("filter").value));
+}
+function first(){return visible()[0]}
+function pick(row){
+ if(!row)return;
+ current=row;
+ el("name").textContent=row.key+" · "+row.cell_type;
+ el("details").textContent="第 "+row.grid_row+" 行，第 "+row.grid_col+" 列 · 候选 "+row.within_bin_rank+
+ " 位 · "+((extraRows?row.mask_volume_nm3:row.volume_nm3)/1e9).toFixed(3)+" µm³ · "+
+ (complexity?"外形复杂度 "+row.surface_complexity.toFixed(3):"PC1 / PC3 "+row.elongation.toFixed(2))+(row.compartment?" · "+row.compartment:"")+" · "+row.record_id;
+ el("mesh").src="assets/"+row.key+"/mesh.webp";
+ el("slice").max=row.sections-1;
+ el("slice").value=row.center_z;
+ el("message").textContent=states[state(row)];
+ paint();
+}
+function loadImage(path){return new Promise((ok,fail)=>{const image=new Image();image.onload=()=>ok(image);image.onerror=fail;image.src=path})}
+async function paint(){
+ if(!current)return;
+ const row=current, slice=Number(el("slice").value), ticket=++frameToken;
+ const prefix="assets/"+row.key+"/";
+ el("sliceLabel").textContent="切片 "+(slice+1)+" / "+row.sections;
+ const canvas=el("canvas");
+ try{
+  const files=[loadImage(prefix+"e"+slice+".webp")];
+  if(el("outline").checked)files.push(loadImage(prefix+"m"+slice+".png"));
+  const [em,mask]=await Promise.all(files);
+  if(ticket!==frameToken)return;
+  canvas.width=row.width;canvas.height=row.height;
+  const ctx=canvas.getContext("2d");
+  ctx.drawImage(em,0,0);
+  if(mask)ctx.drawImage(mask,0,0);
+  const fieldNm=row.width*row.nm_per_px;
+ const nm=fieldNm>=13000?5000:fieldNm>=6500?2000:fieldNm>=3000?1000:fieldNm>=1100?500:fieldNm>=380?200:100;
+ const barLabel=nm>=1000?nm/1000+" µm":nm+" nm";
+  const x=8,y=row.height-8;
+  ctx.strokeStyle="#121212";ctx.lineWidth=5;
+  const bar=()=>{ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+nm/row.nm_per_px,y);ctx.stroke()};
+  bar();ctx.strokeStyle="#fff";ctx.lineWidth=2;bar();
+  ctx.font="bold 12px sans-serif";ctx.strokeStyle="#171717";ctx.lineWidth=3;ctx.fillStyle="#fff";
+  ctx.strokeText(barLabel,x,y-6);ctx.fillText(barLabel,x,y-6);
+  canvas.dataset.ready=row.key+":"+slice;
+ }catch{if(ticket===frameToken)el("message").textContent="切片加载失败，请确认 assets 文件夹与页面在同一目录。"}
+}
+el("filter").onchange=()=>{if(first())pick(first());refresh()};
+el("slice").oninput=paint;
+el("outline").onchange=paint;
+el("center").onclick=()=>{el("slice").value=current.center_z;paint()};
+function step(by){const input=el("slice");input.value=Math.max(0,Math.min(Number(input.max),Number(input.value)+by));paint()}
+el("canvas").addEventListener("wheel",event=>{event.preventDefault();step(Math.sign(event.deltaY))},{passive:false});
+document.addEventListener("keydown",event=>{
+ if(event.target.matches("input,select,button"))return;
+ if(event.key==="ArrowUp"||event.key==="ArrowDown"){event.preventDefault();step(event.key==="ArrowDown"?1:-1)}
+});
+el("decisions").onclick=event=>{
+ const decision=event.target.dataset.decision;
+ if(!decision||!current)return;
+ if(decision==="keep"){
+  for(const row of source)if(row!==current&&groupOf(row)===bin&&state(row)==="keep")saved[row.key]="pending";
+ }
+ saved[current.key]=decision;
+ let persisted=true;
+ try{localStorage.setItem(key,JSON.stringify(saved))}catch{persisted=false}
+ el("message").textContent=states[decision]+(persisted?"":" · 当前浏览器无法保存，请在关闭前导出");
+ refresh();
+};
+function download(url,name){const link=document.createElement("a");link.href=url;link.download=name;link.click()}
+el("save").onclick=()=>{
+ const canvas=el("canvas");
+ const slice=el("slice").value;
+ if(canvas.dataset.ready!==current.key+":"+slice)return;
+ try{download(canvas.toDataURL("image/png"),current.key+"_z"+slice+".png")}
+ catch{
+  download("assets/"+current.key+"/e"+slice+".webp",current.key+"_z"+slice+".webp");
+  el("message").textContent="浏览器限制离线页面导出画布，已切换为原始 EM 预览图下载。";
+ }
+};
+el("export").onclick=()=>{
+ const rows=source.filter(row=>state(row)==="keep");
+ if(!rows.length){el("message").textContent="请先标记要采用的实例。";return}
+ const fields=["grid_row","grid_col","key","record_id","body_id","cell_type","volume_bin","shape_bin","volume_nm3","mask_volume_nm3","surface_complexity","volume_band","compartment","elongation","center_z"];
+ const cell=value=>'"'+String(value).replaceAll('"','""')+'"';
+ const csv=[fields.join(","),...rows.map(row=>fields.map(field=>cell(row[field]??"")).join(","))].join("\n");
+ const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+ download(url,extraRows?"fish2_overview_extra_rows_selected.csv":config.filename||"fish2_overview_selected.csv");setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+pick(first());refresh();
+</script></body></html>
