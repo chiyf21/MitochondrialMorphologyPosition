@@ -53,10 +53,20 @@ def fitted_scores(x, groups, train, test, y):
     return model.predict_log_proba(inputs)
 
 
-def celltype(frame, x, w, novelty, classes):
+def celltype(frame, x, members, classes):
     y = np.searchsorted(classes, frame.cell_type.to_numpy())
     assert (classes[y] == frame.cell_type).all()
-    train_x = np.asarray(w @ x, dtype=x.dtype)
+    # Match the archived float32 fit including its member-order summation.
+    valid = members >= 0
+    indices = members.clip(min=0)
+    freq = np.bincount(members[valid], minlength=len(frame))[indices].astype(float)
+    weights = valid * freq ** -0.5
+    weights /= weights.sum(axis=1, keepdims=True)
+    novelty = np.sqrt((weights / freq).sum(axis=1))
+    train_x = np.empty_like(x)
+    for start in range(0, len(frame), 128):
+        block = slice(start, start + 128)
+        train_x[block] = (x[indices[block]] * weights[block, :, None]).sum(axis=1)
     scores = np.full((len(frame), len(classes)), np.nan)
     for fold in range(5):
         for side in ("axon", "dendrite"):
@@ -68,7 +78,7 @@ def celltype(frame, x, w, novelty, classes):
             test = (frame.compartment == side) & (frame.fold == fold)
             scores[test] = fitted_scores(x, train_x, train, test, y)
     assert np.isfinite(scores).all()
-    score = pd.DataFrame(w @ scores, columns=classes)
+    score = pd.DataFrame((scores[indices] * weights[:, :, None]).sum(axis=1), columns=classes)
     g = pd.Series(novelty)
     g /= g.groupby([frame.body_id, frame.compartment]).transform("mean")
     means = score.mul(g, axis=0).groupby(frame.body_id).mean()
@@ -142,8 +152,8 @@ def main():
     side = frame.compartment.to_numpy()
     mixed = lambda m: np.any((m>=0) & (side[m.clip(min=0)] != side[:,None]), axis=1).sum()
     assert mixed(m1) == 0
-    w, novelty, _ = group_operators(m1, frame)
-    cell = celltype(frame, x, w, novelty, classes)
+    group_operators(m1, frame)
+    cell = celltype(frame, x, m1, classes)
     archive = pd.read_csv(d / "gc34_k6_train_weights_20261203_01/neuron_predictions.csv").set_index("body_id").sort_index()
     assert cell.index.equals(archive.index) and cell.truth.equals(archive.truth) and cell.fold.equals(archive.fold)
     np.testing.assert_array_equal(cell.prediction, archive.member_both)
