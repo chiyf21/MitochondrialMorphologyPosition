@@ -9,7 +9,8 @@ atlas, old = map(Path, sys.argv[1:])
 points = pd.read_csv(atlas / "unique_experiment_groups.csv")
 lookup = pd.read_csv(atlas / "center_group_lookup.csv")
 lookup["group_index"] = lookup.group_index.astype(int)
-lookup = lookup.merge(points[["record_id","umap_1","umap_2","cluster"]], left_on="group_index", right_index=True, suffixes=("","_unique"))
+lookup["group_index"] -= lookup.group_index.min()
+lookup = lookup.merge(points[["umap_1","umap_2","cluster"]], left_on="group_index", right_index=True, suffixes=("","_unique"))
 for readout in ["top_true_probability", "top_contribution"]:
     selected = pd.read_csv(old / f"{readout}.csv")
     selected = selected.merge(lookup[["record_id","body_id","umap_1_unique","umap_2_unique","cluster_unique"]],
