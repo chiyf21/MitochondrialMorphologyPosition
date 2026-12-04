@@ -71,7 +71,7 @@ umap_coordinates = UMAP(n_neighbors=30, min_dist=0.1, metric="cosine",
 out.mkdir(parents=True, exist_ok=True)
 unique_table = meta[["record_id", "body_id", "cell_type", "compartment"]].copy()
 unique_table["members"] = [json.dumps(canonical[i][canonical[i] >= 0].tolist()) for i in first]
-unique_table["multiplicity"] = np.bincount(inverse)[inverse]
+unique_table["multiplicity"] = np.bincount(inverse)
 unique_table["cluster"] = labels
 unique_table["umap_1"], unique_table["umap_2"] = umap_coordinates.T
 unique_table.to_csv(out / "unique_experiment_groups.csv", index=False)
