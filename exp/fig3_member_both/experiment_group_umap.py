@@ -30,8 +30,8 @@ valid = members >= 0
 idx = members.clip(min=0)
 body = frame.body_id.to_numpy()
 comp = frame.compartment.to_numpy()
-assert np.all(body[idx][valid] == body[:, None][valid])
-assert np.all(comp[idx][valid] == comp[:, None][valid])
+assert np.all(body[idx][valid] == np.broadcast_to(body[:, None], idx.shape)[valid])
+assert np.all(comp[idx][valid] == np.broadcast_to(comp[:, None], idx.shape)[valid])
 freq = np.bincount(members[valid], minlength=len(frame))[idx].astype(float)
 weights = valid * freq ** -0.5
 weights /= weights.sum(axis=1, keepdims=True)
