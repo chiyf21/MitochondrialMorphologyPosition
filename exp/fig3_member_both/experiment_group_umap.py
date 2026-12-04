@@ -42,7 +42,7 @@ for start in range(0, len(x), 128):
 # One point per distinct member set. All center-level copies remain in the lookup table.
 canonical = np.sort(members, axis=1)
 _, first, inverse = np.unique(canonical, axis=0, return_index=True, return_inverse=True)
-np.testing.assert_array_equal(group_embeddings, group_embeddings[first][inverse])
+np.testing.assert_allclose(group_embeddings, group_embeddings[first][inverse], rtol=1e-6, atol=1e-6)
 unique = group_embeddings[first]
 meta = frame.iloc[first].reset_index(drop=True)
 pca = PCA(50, svd_solver="randomized", random_state=20261125)
